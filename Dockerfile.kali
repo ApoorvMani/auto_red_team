@@ -1,0 +1,39 @@
+# Dockerfile.kali — the sandbox toolbox image.
+# Built on the official Kali base; installs ONLY the four scanners the agent
+# needs. No metapackages (they'd pull hundreds of MB of unused tools).
+# This file IS the definition of what's in the sandbox — read it to know
+# exactly what the agent can run.
+
+FROM kalilinux/kali-rolling
+
+# Single RUN layer: update, install the four tools, clean apt cache in the
+# same layer so the cache never gets baked into the image (keeps it lean).
+#   httpx-toolkit -> ProjectDiscovery httpx (NOT python3-httpx, the collision)
+#   subfinder     -> subdomain enumeration (for later ReconWorker)
+#   ffuf          -> content/path fuzzing
+#   nuclei        -> templated vulnerability scanning
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends \
+        httpx-toolkit \
+        subfinder \
+        ffuf \
+        nuclei \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+# nuclei -update-templates silently no-ops in v3.8.0 (GitHub API rate limiting
+# or changed updater behavior — confirmed: exits 0, downloads nothing).
+# Instead: install git, clone the community templates at build time, then purge
+# git so it doesn't bloat the final image. The assertion catches a failed clone
+# loudly — no more silent broken builds.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends ca-certificates git && \
+    git clone --depth 1 https://github.com/projectdiscovery/nuclei-templates.git /root/nuclei-templates && \
+    rm -rf /root/nuclei-templates/.git && \
+    apt-get purge -y --auto-remove git && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/* && \
+    test -n "$(find /root/nuclei-templates -name '*.yaml' 2>/dev/null | head -1)"
+
+# No ENTRYPOINT. The sandbox passes entrypoint=<tool> per call
+# (entrypoint="httpx-toolkit", "ffuf", "nuclei", "subfinder").
